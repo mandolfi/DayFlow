@@ -65,15 +65,25 @@ export default function HomePage() {
   }, [user]);
 
   async function loadData(userId: string) {
-    const { data: rows } = await supabase
-      .from("day_entries")
-      .select("*")
-      .eq("user_id", userId)
-      .order("entry_date", { ascending: true });
+    // PostgREST caps a single response at 1000 rows by default: page
+    // through all entries (a multi-year history is several thousand).
+    const rows: Record<string, unknown>[] = [];
+    const PAGE = 1000;
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase
+        .from("day_entries")
+        .select("*")
+        .eq("user_id", userId)
+        .order("entry_date", { ascending: true })
+        .range(from, from + PAGE - 1);
+      if (error || !data || data.length === 0) break;
+      rows.push(...(data as Record<string, unknown>[]));
+      if (data.length < PAGE) break;
+    }
 
     if (rows) {
       const map: Record<string, DayEntry> = {};
-      for (const r of rows) {
+      for (const r of rows as any[]) {
         map[r.entry_date] = {
           entry_date: r.entry_date,
           working: r.working,
