@@ -14,6 +14,8 @@ import {
   type HolidayBalance,
 } from "@/lib/types";
 import * as XLSX from "xlsx";
+import Stats from "@/components/Stats";
+import Landing from "@/components/Landing";
 import { parseRawSheet, buildRawExportRows, buildHolidaysExportRows } from "@/lib/excel";
 
 export default function HomePage() {
@@ -30,7 +32,7 @@ export default function HomePage() {
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
 
   // App navigation state
-  const [tab, setTab] = useState<"daily" | "grid" | "holidays" | "excel">("daily");
+  const [tab, setTab] = useState<"stats" | "daily" | "grid" | "holidays" | "excel">("stats");
   const todayStr = new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [entries, setEntries] = useState<Record<string, DayEntry>>({});
@@ -309,27 +311,8 @@ export default function HomePage() {
 
   if (!user) {
     return (
-      <main className="min-h-screen flex items-center justify-center p-4 bg-slate-100">
-        <div className="w-full max-w-md bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold text-slate-900">{t.appName}</h1>
-              <p className="text-xs text-slate-500">{t.subtitle}</p>
-            </div>
-            <div className="flex gap-1">
-              {(["en", "it", "de"] as Lang[]).map((l) => (
-                <button
-                  key={l}
-                  onClick={() => setLang(l)}
-                  className={`px-2 py-1 text-xs rounded uppercase font-medium ${
-                    lang === l ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {l}
-                </button>
-              ))}
-            </div>
-          </div>
+      <Landing lang={lang} setLang={setLang}>
+        <div className="space-y-5">
 
           <div className="space-y-2">
             <h2 className="text-lg font-semibold">{t.loginTitle}</h2>
@@ -382,7 +365,7 @@ export default function HomePage() {
             {authMode === "signin" ? t.signUp : t.signIn}
           </button>
         </div>
-      </main>
+      </Landing>
     );
   }
 
@@ -395,7 +378,7 @@ export default function HomePage() {
             <p className="text-xs text-slate-500">{user.email}</p>
           </div>
           <nav className="flex gap-1">
-            {(["daily", "grid", "holidays", "excel"] as const).map((k) => (
+            {(["stats", "daily", "grid", "holidays", "excel"] as const).map((k) => (
               <button
                 key={k}
                 onClick={() => setTab(k)}
@@ -403,7 +386,7 @@ export default function HomePage() {
                   tab === k ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100"
                 }`}
               >
-                {k === "daily" ? t.tabDaily : k === "grid" ? t.tabGrid : k === "holidays" ? t.tabHolidays : t.tabExcel}
+                {k === "stats" ? t.tabStats : k === "daily" ? t.tabDaily : k === "grid" ? t.tabGrid : k === "holidays" ? t.tabHolidays : t.tabExcel}
               </button>
             ))}
           </nav>
@@ -432,6 +415,8 @@ export default function HomePage() {
             {saveMsg}
           </div>
         )}
+
+        {tab === "stats" && <Stats entries={allEntries} lang={lang} />}
 
         {tab === "daily" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
