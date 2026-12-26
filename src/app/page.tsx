@@ -16,6 +16,8 @@ import {
 import * as XLSX from "xlsx";
 import Stats from "@/components/Stats";
 import Landing from "@/components/Landing";
+import Settings from "@/components/Settings";
+import { DEFAULT_SETTINGS, type UserSettings } from "@/lib/settings";
 import { parseRawSheet, buildRawExportRows, buildHolidaysExportRows } from "@/lib/excel";
 
 export default function HomePage() {
@@ -32,12 +34,13 @@ export default function HomePage() {
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
 
   // App navigation state
-  const [tab, setTab] = useState<"stats" | "daily" | "grid" | "holidays" | "excel">("stats");
+  const [tab, setTab] = useState<"stats" | "daily" | "grid" | "holidays" | "excel" | "settings">("stats");
   const todayStr = new Date().toISOString().slice(0, 10);
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [entries, setEntries] = useState<Record<string, DayEntry>>({});
   const [holidays, setHolidays] = useState<HolidayBalance[]>(INITIAL_HOLIDAYS_BASELINE);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [gridYear, setGridYear] = useState<string>(String(new Date().getFullYear()));
   const [gridMonth, setGridMonth] = useState<string>("all");
   const [gridStatus, setGridStatus] = useState<"all" | "working" | "holidays" | "uncovered">("all");
@@ -116,6 +119,17 @@ export default function HomePage() {
       .eq("user_id", userId)
       .order("year", { ascending: true });
 
+    const { data: settingsRow } = await supabase
+      .from("user_settings").select("settings").eq("user_id", userId).maybeSingle();
+    if (settingsRow?.settings) {
+      setUserSettings({ ...DEFAULT_SETTINGS, ...(settingsRow.settings as UserSettings) });
+    } else {
+      try {
+        const local = localStorage.getItem("dayflow-settings");
+        if (local) setUserSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(local) });
+      } catch { /* ignore */ }
+    }
+
     if (hols && hols.length > 0) {
       setHolidays(
         hols.map((h) => ({
@@ -184,6 +198,54 @@ export default function HomePage() {
       setSaveMsg(t.saved);
       setTimeout(() => setSaveMsg(null), 2500);
     }
+  }
+
+  async function saveSettings(next: UserSettings): Promise<string> {
+    if (!user) return "Not signed in";
+    setUserSettings(next);
+    try { localStorage.setItem("dayflow-settings", JSON.stringify(next)); } catch { /* ignore */ }
+    const { error } = await supabase.from("user_settings").upsert(
+      { user_id: user.id, settings: next, updated_at: new Date().toISOString() },
+      { onConflict: "user_id" }
+    );
+    // Sync vacation entitlement into holidays_balance for the current year.
+    const year = new Date().getFullYear();
+    const existing = holidays.find((h) => h.year === year);
+    await supabase.from("holidays_balance").upsert(
+      {
+        user_id: user.id, year,
+        entitled: next.annualVacationDays, from_prev_year: next.carryoverDays,
+        days_taken: existing?.days_taken ?? 0,
+        sick_child1: existing?.sick_child1 ?? 0, extra_comp: existing?.extra_comp ?? 0,
+      },
+      { onConflict: "user_id,year" }
+    );
+    if (error) {
+      return "Saved on this device only — run the user_settings SQL in Supabase to sync everywhere.";
+    }
+    return "Settings saved ✓";
+  }
+
+  async function applySchoolClosures(childIdx: 1 | 2, dates: string[]): Promise<number> {
+    if (!user) throw new Error("Not signed in");
+    const field = childIdx === 1 ? "child1_school_closed" : "child2_school_closed";
+    const rows = dates.map((date) => {
+      const day = entries[date] ?? emptyDay(date);
+      return { user_id: user.id, ...day, [field]: true, updated_at: new Date().toISOString() };
+    });
+    for (let i = 0; i < rows.length; i += 250) {
+      const { error } = await supabase.from("day_entries")
+        .upsert(rows.slice(i, i + 250), { onConflict: "user_id,entry_date" });
+      if (error) throw new Error(error.message);
+    }
+    setEntries((prev) => {
+      const next = { ...prev };
+      for (const date of dates) {
+        next[date] = { ...(next[date] ?? emptyDay(date)), [field]: true };
+      }
+      return next;
+    });
+    return dates.length;
   }
 
   async function handleExcelImport(e: React.ChangeEvent<HTMLInputElement>) {
@@ -378,7 +440,7 @@ export default function HomePage() {
             <p className="text-xs text-slate-500">{user.email}</p>
           </div>
           <nav className="flex gap-1">
-            {(["stats", "daily", "grid", "holidays", "excel"] as const).map((k) => (
+            {(["stats", "daily", "grid", "holidays", "excel", "settings"] as const).map((k) => (
               <button
                 key={k}
                 onClick={() => setTab(k)}
@@ -386,7 +448,7 @@ export default function HomePage() {
                   tab === k ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100"
                 }`}
               >
-                {k === "stats" ? t.tabStats : k === "daily" ? t.tabDaily : k === "grid" ? t.tabGrid : k === "holidays" ? t.tabHolidays : t.tabExcel}
+                {k === "stats" ? t.tabStats : k === "daily" ? t.tabDaily : k === "grid" ? t.tabGrid : k === "holidays" ? t.tabHolidays : k === "settings" ? t.tabSettings : t.tabExcel}
               </button>
             ))}
           </nav>
@@ -553,7 +615,7 @@ export default function HomePage() {
                     </select>
                   </label>
                   <label className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 rounded-lg border">
-                    {t.partnerVac}
+                    {userSettings.partnerName ? `${userSettings.partnerName} · ${t.partnerVac}` : t.partnerVac}
                     <select
                       value={currentDay.partner_vac}
                       onChange={(e) => updateCurrentDay({ partner_vac: Number(e.target.value) })}
@@ -570,7 +632,7 @@ export default function HomePage() {
                       checked={currentDay.child1_school_closed}
                       onChange={(e) => updateCurrentDay({ child1_school_closed: e.target.checked })}
                     />
-                    {t.child1Closed}
+                    {userSettings.child1.name ? `${userSettings.child1.name} · ${t.child1Closed}` : t.child1Closed}
                   </label>
                   <label className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 rounded-lg border">
                     <input
@@ -586,7 +648,7 @@ export default function HomePage() {
                       checked={currentDay.child2_school_closed}
                       onChange={(e) => updateCurrentDay({ child2_school_closed: e.target.checked })}
                     />
-                    {t.child2Closed}
+                    {userSettings.child2.name ? `${userSettings.child2.name} · ${t.child2Closed}` : t.child2Closed}
                   </label>
                   {(
                     [
@@ -999,6 +1061,10 @@ export default function HomePage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {tab === "settings" && (
+          <Settings settings={userSettings} lang={lang} onSave={saveSettings} onApplyClosures={applySchoolClosures} />
         )}
 
         {tab === "excel" && (

@@ -62,3 +62,17 @@ create policy "Users manage own holidays_balance"
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.day_entries to authenticated;
 grant select, insert, update, delete on public.holidays_balance to authenticated;
+
+-- Per-user settings (family names, school regions, vacation entitlement).
+-- Stored as JSON so new settings need no migration. Names live only here,
+-- never in the repository.
+create table if not exists public.user_settings (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  settings jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+alter table public.user_settings enable row level security;
+drop policy if exists "Users manage own settings" on public.user_settings;
+create policy "Users manage own settings" on public.user_settings
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update, delete on public.user_settings to authenticated;
