@@ -18,7 +18,7 @@ import Stats from "@/components/Stats";
 import Landing from "@/components/Landing";
 import Settings from "@/components/Settings";
 import { DEFAULT_SETTINGS, type UserSettings } from "@/lib/settings";
-import { parseRawSheet, buildRawExportRows, buildHolidaysExportRows } from "@/lib/excel";
+import { parseRawSheet, buildRawExportRows, buildHolidaysExportRows, buildTemplateRawRows, TEMPLATE_INSTRUCTIONS } from "@/lib/excel";
 
 export default function HomePage() {
   const supabase = createClient();
@@ -284,6 +284,20 @@ export default function HomePage() {
     }
     await loadData(user.id);
     setSaveMsg(`Imported ${imported} rows`);
+  }
+
+  function handleTemplateDownload() {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(TEMPLATE_INSTRUCTIONS), "Instructions");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildTemplateRawRows()), "Raw");
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.json_to_sheet(buildHolidaysExportRows([
+        { year: new Date().getFullYear(), entitled: 30, from_prev_year: 0, days_taken: 0, sick_child1: 0, extra_comp: 0 },
+      ])),
+      "Holidays Count"
+    );
+    XLSX.writeFile(wb, "dayflow_template.xlsx");
   }
 
   function handleExcelExport() {
@@ -856,7 +870,7 @@ export default function HomePage() {
                     <th className="p-2 border-b">Sc. Child 1</th>
                     <th className="p-2 border-b">Hort Child 2</th>
                     <th className="p-2 border-b">Sc. Child 2</th>
-                    <th className="p-2 border-b">Sick M/L</th>
+                    <th className="p-2 border-b">Sick U/P·1/2</th>
                     <th className="p-2 border-b">{t.uncovered}</th>
                     <th className="p-2 border-b">S1</th>
                     <th className="p-2 border-b">S2</th>
@@ -866,14 +880,12 @@ export default function HomePage() {
                     <th className="p-2 border-b">{t.total}</th>
                     <th className="p-2 border-b">In Num</th>
                     <th className="p-2 border-b">{t.extra}</th>
-                    <th className="p-2 border-b">{t.hrworks}</th>
-                    <th className="p-2 border-b">{t.diff}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredEntries.map((d) => {
                     const hrs = calcHours(d.slots);
-                    const exp = d.working && d.user_vac === 0 ? 8 : 0;
+                    const exp = hrs !== 0 && d.working && d.user_vac !== 1 ? 8 * (1 - d.user_vac) : 0;
                     const date = new Date(d.entry_date + "T12:00:00");
                     const dow = date.getDay();
                     const kw = Math.ceil(
@@ -884,11 +896,6 @@ export default function HomePage() {
                         1) /
                         7
                     );
-                    const sick =
-                      d.user_sick_child1 +
-                      d.partner_sick_child1 +
-                      d.user_sick_child2 +
-                      d.partner_sick_child2;
                     return (
                       <tr
                         key={d.entry_date}
@@ -940,25 +947,62 @@ export default function HomePage() {
                             </select>
                           </td>
                         ))}
-                        <td className="p-2 text-center">
-                          {d.child1_school_closed ? "1" : ""}
+                        {(["child1_school_closed", "child2_hort_closed", "child2_school_closed"] as const).map((key) => (
+                          <td key={key} className="p-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d[key]}
+                              onChange={(e) => {
+                                updateEntry(d.entry_date, { [key]: e.target.checked });
+                                saveDay({ ...d, [key]: e.target.checked });
+                              }}
+                            />
+                          </td>
+                        ))}
+                        <td className="p-2 text-center whitespace-nowrap">
+                          {(["user_sick_child1", "partner_sick_child1", "user_sick_child2", "partner_sick_child2"] as const).map((key) => (
+                            <select
+                              key={key}
+                              title={key}
+                              value={d[key]}
+                              onChange={(e) => {
+                                const value = Number(e.target.value);
+                                updateEntry(d.entry_date, { [key]: value });
+                                saveDay({ ...d, [key]: value });
+                              }}
+                              className="border rounded px-0.5 mx-0.5 text-[11px]"
+                            >
+                              <option value={0}>0</option>
+                              <option value={0.5}>.5</option>
+                              <option value={1}>1</option>
+                            </select>
+                          ))}
                         </td>
-                        <td className="p-2 text-center">
-                          {d.child2_hort_closed ? "1" : ""}
-                        </td>
-                        <td className="p-2 text-center">
-                          {d.child2_school_closed ? "1" : ""}
-                        </td>
-                        <td className="p-2 text-center">{sick || ""}</td>
                         <td className="p-2 text-center text-rose-600 font-bold">
                           {isUncovered(d) ? "!" : ""}
                         </td>
-                        {d.slots.map((s, idx) => (
-                          <td
-                            key={idx}
-                            className="p-2 text-center font-mono text-[11px] whitespace-nowrap"
-                          >
-                            {s.start && s.end ? `${s.start}-${s.end}` : ""}
+                        {d.slots.map((slot, idx) => (
+                          <td key={idx} className="p-1 text-center whitespace-nowrap">
+                            {(["start", "end"] as const).map((part) => (
+                              <input
+                                key={part}
+                                type="time"
+                                value={slot[part]}
+                                onChange={(e) => {
+                                  const slots = d.slots.map((sl, i) =>
+                                    i === idx ? { ...sl, [part]: e.target.value } : sl
+                                  );
+                                  updateEntry(d.entry_date, { slots });
+                                }}
+                                onBlur={(e) => {
+                                  const slots = d.slots.map((sl, i) =>
+                                    i === idx ? { ...sl, [part]: e.target.value } : sl
+                                  );
+                                  saveDay({ ...d, slots });
+                                }}
+                                className="w-[74px] border border-transparent hover:border-slate-300 focus:border-indigo-400 rounded px-0.5 py-0.5 font-mono text-[11px] bg-transparent"
+                              />
+                            ))}
                           </td>
                         ))}
                         <td className="p-2 min-w-[180px]">
@@ -982,36 +1026,6 @@ export default function HomePage() {
                         <td className="p-2 text-center">{hrs}</td>
                         <td className="p-2 text-center">
                           {Math.round((hrs - exp) * 100) / 100}
-                        </td>
-                        <td className="p-2 text-center">
-                          <input
-                            type="number"
-                            step="0.25"
-                            value={d.hrworks_hours ?? ""}
-                            onChange={(e) =>
-                              updateEntry(d.entry_date, {
-                                hrworks_hours:
-                                  e.target.value === ""
-                                    ? null
-                                    : Number(e.target.value),
-                              })
-                            }
-                            onBlur={(e) =>
-                              saveDay({
-                                ...d,
-                                hrworks_hours:
-                                  e.target.value === ""
-                                    ? null
-                                    : Number(e.target.value),
-                              })
-                            }
-                            className="w-16 bg-transparent border border-transparent hover:border-slate-300 focus:border-indigo-400 rounded px-1 py-0.5 text-center"
-                          />
-                        </td>
-                        <td className="p-2 text-center">
-                          {d.hrworks_hours === null
-                            ? ""
-                            : Math.round((d.hrworks_hours - hrs) * 100) / 100}
                         </td>
                       </tr>
                     );
@@ -1103,6 +1117,12 @@ export default function HomePage() {
                 {t.importExcel}
                 <input type="file" accept=".xlsx,.xls" onChange={handleExcelImport} className="hidden" />
               </label>
+              <button
+                onClick={handleTemplateDownload}
+                className="px-4 py-2 bg-white border border-indigo-300 text-indigo-700 rounded-xl text-sm font-medium hover:bg-indigo-50"
+              >
+                ⬇ {t.downloadTemplate}
+              </button>
               <button
                 onClick={handleExcelExport}
                 className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-sm font-medium hover:bg-emerald-700"

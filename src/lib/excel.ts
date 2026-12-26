@@ -211,3 +211,51 @@ export function buildHolidaysExportRows(holidays: HolidayBalance[]): Row[] {
         Math.round((h.entitled + h.from_prev_year - h.days_taken) * 10) / 10,
     }));
 }
+
+/** Example rows for the downloadable import template (generic demo data). */
+export function buildTemplateRawRows(): Row[] {
+  const base = {
+    working: true, user_vac: 0, partner_vac: 0,
+    child1_school_closed: false, child2_hort_closed: false, child2_school_closed: false,
+    user_sick_child1: 0, partner_sick_child1: 0, user_sick_child2: 0, partner_sick_child2: 0,
+    hrworks_hours: null, happiness: null, gratitude: ["", "", ""], journal: "", habits: {},
+  };
+  const samples: DayEntry[] = [
+    { ...base, entry_date: "2027-01-04", description: "Example: normal working day",
+      slots: [{ start: "08:30", end: "12:30" }, { start: "13:30", end: "17:30" }, { start: "", end: "" }, { start: "", end: "" }],
+      hrworks_hours: 8, happiness: 4 },
+    { ...base, entry_date: "2027-01-05", description: "Example: half day vacation",
+      user_vac: 0.5,
+      slots: [{ start: "08:30", end: "12:30" }, { start: "", end: "" }, { start: "", end: "" }, { start: "", end: "" }] },
+    { ...base, entry_date: "2027-01-06", description: "Example: school closed, partner on vacation",
+      partner_vac: 1, child1_school_closed: true,
+      slots: [{ start: "09:00", end: "12:00" }, { start: "13:00", end: "18:00" }, { start: "", end: "" }, { start: "", end: "" }] },
+    { ...base, entry_date: "2027-01-07", description: "Example: evening slot past midnight counts",
+      slots: [{ start: "08:30", end: "12:30" }, { start: "13:30", end: "17:00" }, { start: "22:00", end: "01:00" }, { start: "", end: "" }] },
+    { ...base, entry_date: "2027-01-08", description: "Example: full vacation day", user_vac: 1,
+      slots: [{ start: "", end: "" }, { start: "", end: "" }, { start: "", end: "" }, { start: "", end: "" }] },
+  ];
+  return buildRawExportRows(samples);
+}
+
+export const TEMPLATE_INSTRUCTIONS: string[][] = [
+  ["DayFlow import template — Instructions / Istruzioni / Anleitung"],
+  [""],
+  ["EN: Fill the Raw sheet, one row per day. Keep the header row unchanged."],
+  ["EN: Date = YYYY-MM-DD. Working = 1/0. Vacations and sick days = 0, 0.5 or 1."],
+  ["EN: Time slots in HH:MM (24h). Overnight slots work too (22:00 -> 01:00)."],
+  ["EN: Delete the example rows or overwrite them, then import this file in DayFlow (Excel tab)."],
+  ["EN: Extra/overtime is computed by DayFlow; the extra column here is only informative."],
+  [""],
+  ["IT: Compila il foglio Raw, una riga per giorno. Non cambiare la riga di intestazione."],
+  ["IT: Date = AAAA-MM-GG. Working = 1/0. Ferie e malattia = 0, 0.5 o 1."],
+  ["IT: Fasce orarie in HH:MM (24h). Funzionano anche le fasce notturne (22:00 -> 01:00)."],
+  ["IT: Cancella le righe di esempio o sovrascrivile, poi importa il file in DayFlow (tab Excel)."],
+  ["IT: Gli straordinari li calcola DayFlow; la colonna extra qui è solo informativa."],
+  [""],
+  ["DE: Fülle das Blatt Raw aus, eine Zeile pro Tag. Kopfzeile unverändert lassen."],
+  ["DE: Date = JJJJ-MM-TT. Working = 1/0. Urlaub und Krankheit = 0, 0.5 oder 1."],
+  ["DE: Zeitblöcke in HH:MM (24h). Nachtschichten funktionieren auch (22:00 -> 01:00)."],
+  ["DE: Beispielzeilen löschen oder überschreiben, dann die Datei in DayFlow importieren (Excel-Tab)."],
+  ["DE: Überstunden berechnet DayFlow; die Spalte extra ist hier nur informativ."],
+];
