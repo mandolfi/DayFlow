@@ -1,0 +1,55 @@
+-- DayFlow v2.0 - Supabase Schema with Row Level Security (RLS)
+-- Execute this in Supabase SQL Editor.
+
+create table if not exists public.day_entries (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  entry_date date not null,
+  working boolean not null default true,
+  user_vac numeric(3,1) not null default 0,
+  partner_vac numeric(3,1) not null default 0,
+  child1_school_closed boolean not null default false,
+  child2_hort_closed boolean not null default false,
+  child2_school_closed boolean not null default false,
+  user_sick_child1 numeric(3,1) not null default 0,
+  partner_sick_child1 numeric(3,1) not null default 0,
+  user_sick_child2 numeric(3,1) not null default 0,
+  partner_sick_child2 numeric(3,1) not null default 0,
+  slots jsonb not null default '[{"start":"","end":""},{"start":"","end":""},{"start":"","end":""},{"start":"","end":""}]'::jsonb,
+  hrworks_hours numeric(6,2),
+  description text not null default '',
+  happiness smallint check (happiness between 1 and 5),
+  gratitude text[] not null default '{}',
+  journal text not null default '',
+  habits jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  unique (user_id, entry_date)
+);
+
+alter table public.day_entries enable row level security;
+
+create policy "Users manage own day_entries"
+  on public.day_entries
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create table if not exists public.holidays_balance (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  year integer not null,
+  entitled numeric(5,1) not null default 32,
+  from_prev_year numeric(5,1) not null default 0,
+  days_taken numeric(5,1) not null default 0,
+  sick_child1 numeric(5,1) not null default 0,
+  extra_comp numeric(5,1) not null default 0,
+  unique (user_id, year)
+);
+
+alter table public.holidays_balance enable row level security;
+
+create policy "Users manage own holidays_balance"
+  on public.holidays_balance
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
