@@ -40,7 +40,8 @@ export function calcHours(slots: TimeSlot[]): number {
     const [sh, sm] = s.start.split(":").map(Number);
     const [eh, em] = s.end.split(":").map(Number);
     if (isNaN(sh) || isNaN(sm) || isNaN(eh) || isNaN(em)) continue;
-    const diff = eh * 60 + em - (sh * 60 + sm);
+    let diff = eh * 60 + em - (sh * 60 + sm);
+    if (diff < 0) diff += 24 * 60; // overnight slot, e.g. 22:00 -> 01:00
     if (diff > 0) mins += diff;
   }
   return Math.round((mins / 60) * 100) / 100;
