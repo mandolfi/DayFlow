@@ -28,6 +28,7 @@ create table if not exists public.day_entries (
 
 alter table public.day_entries enable row level security;
 
+drop policy if exists "Users manage own day_entries" on public.day_entries;
 create policy "Users manage own day_entries"
   on public.day_entries
   for all
@@ -48,8 +49,16 @@ create table if not exists public.holidays_balance (
 
 alter table public.holidays_balance enable row level security;
 
+drop policy if exists "Users manage own holidays_balance" on public.holidays_balance;
 create policy "Users manage own holidays_balance"
   on public.holidays_balance
   for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- Data API access for signed-in users (RLS above still restricts rows
+-- to auth.uid() = user_id). Without these grants PostgREST returns
+-- "permission denied for table ...".
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.day_entries to authenticated;
+grant select, insert, update, delete on public.holidays_balance to authenticated;
