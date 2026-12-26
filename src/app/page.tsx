@@ -433,41 +433,65 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">{t.appName} v2.0</h1>
-            <p className="text-xs text-slate-500">{user.email}</p>
-          </div>
-          <nav className="flex gap-1">
-            {(["stats", "daily", "grid", "holidays", "excel", "settings"] as const).map((k) => (
+      <header className="sticky top-0 z-20 shadow-lg shadow-indigo-950/10">
+        <div className="bg-gradient-to-r from-indigo-700 via-violet-700 to-fuchsia-600 text-white">
+          <div className="max-w-7xl mx-auto px-4 pt-3 pb-2 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-9 h-9 shrink-0 rounded-xl bg-white text-indigo-700 font-black flex items-center justify-center text-lg shadow">D</span>
+              <div className="min-w-0 leading-tight">
+                <h1 className="font-bold tracking-tight truncate">{t.appName}</h1>
+                <p className="text-[11px] text-indigo-200 truncate hidden sm:block">{user.email}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex bg-white/15 rounded-lg p-0.5">
+                {(["en", "it", "de"] as Lang[]).map((l) => (
+                  <button
+                    key={l}
+                    onClick={() => setLang(l)}
+                    className={`px-2 py-1 text-[11px] rounded-md uppercase font-semibold transition ${
+                      lang === l ? "bg-white text-indigo-700 shadow" : "text-indigo-100 hover:bg-white/15"
+                    }`}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
               <button
-                key={k}
-                onClick={() => setTab(k)}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium ${
-                  tab === k ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100"
-                }`}
+                onClick={handleLogout}
+                title={t.logout}
+                aria-label={t.logout}
+                className="w-8 h-8 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center text-sm transition"
               >
-                {k === "stats" ? t.tabStats : k === "daily" ? t.tabDaily : k === "grid" ? t.tabGrid : k === "holidays" ? t.tabHolidays : k === "settings" ? t.tabSettings : t.tabExcel}
+                ⏻
               </button>
-            ))}
+            </div>
+          </div>
+          <nav className="max-w-7xl mx-auto px-2 sm:px-4 pb-2.5">
+            <div className="grid grid-cols-6 gap-1 bg-black/20 rounded-2xl p-1">
+              {([
+                ["stats", "📊", t.tabStats],
+                ["daily", "📅", t.tabDaily],
+                ["grid", "▦", t.tabGrid.replace(/ \(Raw\)$/, "")],
+                ["holidays", "🏖️", t.tabHolidays],
+                ["excel", "📗", "Excel"],
+                ["settings", "⚙️", t.tabSettings],
+              ] as const).map(([k, icon, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setTab(k)}
+                  className={`flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 py-1.5 sm:py-2 rounded-xl text-[10px] sm:text-sm font-semibold leading-none transition ${
+                    tab === k
+                      ? "bg-white text-indigo-700 shadow"
+                      : "text-indigo-100 hover:bg-white/15"
+                  }`}
+                >
+                  <span className="text-base sm:text-sm leading-none">{icon}</span>
+                  <span className="truncate max-w-full">{label}</span>
+                </button>
+              ))}
+            </div>
           </nav>
-          <div className="flex items-center gap-2">
-            {(["en", "it", "de"] as Lang[]).map((l) => (
-              <button
-                key={l}
-                onClick={() => setLang(l)}
-                className={`px-2 py-1 text-xs rounded uppercase font-medium ${
-                  lang === l ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {l}
-              </button>
-            ))}
-            <button onClick={handleLogout} className="text-xs text-rose-600 hover:underline ml-2">
-              {t.logout}
-            </button>
-          </div>
         </div>
       </header>
 
