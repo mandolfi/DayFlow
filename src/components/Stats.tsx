@@ -5,6 +5,7 @@ import type { DayEntry } from "@/lib/types";
 import type { Lang } from "@/lib/i18n";
 import { aggregate, byMonth, byWeek, byYear, habitStats, isoWeekKey, moodStats, round1, vacationBlocks } from "@/lib/stats";
 import { HABIT_KEYS } from "@/lib/i18n";
+import { localDate } from "@/lib/logic";
 
 const L: Record<Lang, Record<string, string>> = {
   en: { title: "Statistics", total: "Hours worked", extra: "Overtime (extra)", regular: "Regular hours",
@@ -55,7 +56,7 @@ export default function Stats({ entries, lang }: { entries: DayEntry[]; lang: La
   const months = useMemo(() => byMonth(entries, year), [entries, year]);
   const weeks = useMemo(() => byWeek(entries).filter((w) => w.hours > 0).slice(-12), [entries]);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDate();
   const thisWeek = aggregate(entries.filter((d) => isoWeekKey(d.entry_date) === isoWeekKey(today)));
   const thisMonth = aggregate(entries.filter((d) => d.entry_date.startsWith(today.slice(0, 7))));
   const ytd = aggregate(entries.filter((d) => d.entry_date.startsWith(currentYear) && d.entry_date <= today));

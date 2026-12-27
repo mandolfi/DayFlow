@@ -1,4 +1,5 @@
 import { calcHours, isUncovered, type DayEntry } from "./types";
+import { localDate } from "./logic";
 
 export interface DayStats {
   hours: number;
@@ -163,7 +164,7 @@ export function moodStats(entries: DayEntry[], year: string): MoodStats {
     avg(withMood.filter((d) => d.entry_date.startsWith(`${year}-${String(i + 1).padStart(2, "0")}`))));
   const byWeekday = Array.from({ length: 7 }, (_, i) =>
     avg(withMood.filter((d) => (new Date(d.entry_date + "T12:00:00").getDay() + 6) % 7 === i)));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDate();
   const daysAgo = (n: number) => new Date(Date.parse(today) - n * 86400000).toISOString().slice(0, 10);
   return {
     avg: avg(withMood.filter((d) => d.entry_date.startsWith(year))),
@@ -181,7 +182,7 @@ export interface HabitStat {
 
 export function habitStats(entries: DayEntry[], keys: readonly string[], year: string): HabitStat[] {
   const byDate = new Map(entries.map((d) => [d.entry_date, d]));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDate();
   const dateStr = (offset: number) => new Date(Date.parse(today) - offset * 86400000).toISOString().slice(0, 10);
   const pct = (key: string, from: string, to: string) => {
     let done = 0, days = 0;

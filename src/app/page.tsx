@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { dict, HABIT_KEYS, type Lang } from "@/lib/i18n";
 import {
   calcHours,
   emptyDay,
+
   formatHHMM,
   INITIAL_HOLIDAYS_BASELINE,
   isUncovered,
@@ -18,7 +19,9 @@ import Stats from "@/components/Stats";
 import Landing from "@/components/Landing";
 import Settings from "@/components/Settings";
 import { DEFAULT_SETTINGS, type UserSettings } from "@/lib/settings";
-import { parseRawSheet, buildRawExportRows, buildHolidaysExportRows, buildTemplateRawRows, TEMPLATE_INSTRUCTIONS } from "@/lib/excel";
+import { dayStats, isoWeekKey } from "@/lib/stats";
+import { buildImportPlan, daysTaken, localDate, mergeLoaded, parseHolidaysSheet, vacationUpdate } from "@/lib/logic";
+import { buildRawExportRows, buildHolidaysExportRows, buildTemplateRawRows, TEMPLATE_INSTRUCTIONS } from "@/lib/excel";
 
 export default function HomePage() {
   const supabase = createClient();
@@ -35,7 +38,7 @@ export default function HomePage() {
 
   // App navigation state
   const [tab, setTab] = useState<"stats" | "daily" | "grid" | "holidays" | "excel" | "settings">("stats");
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localDate();
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [entries, setEntries] = useState<Record<string, DayEntry>>({});
   const [holidays, setHolidays] = useState<HolidayBalance[]>(INITIAL_HOLIDAYS_BASELINE);
@@ -45,6 +48,32 @@ export default function HomePage() {
   const [gridMonth, setGridMonth] = useState<string>("all");
   const [gridStatus, setGridStatus] = useState<"all" | "working" | "holidays" | "uncovered">("all");
   const [gridSearch, setGridSearch] = useState("");
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [loadError, setLoadError] = useState("");
+  const [dirty, setDirty] = useState<Set<string>>(new Set());
+  // Edit counter per unsaved date, so a save never clears a newer edit.
+  const edits = useRef(new Map<string, number>());
+
+  const syncDirty = () => setDirty(new Set(edits.current.keys()));
+  const markDirty = (date: string) => {
+    edits.current.set(date, (edits.current.get(date) ?? 0) + 1);
+    syncDirty();
+  };
+  const markSaved = (date: string, version: number | undefined) => {
+    if (edits.current.get(date) === version) edits.current.delete(date);
+    syncDirty();
+  };
+
+  // Nothing of one account may stay around for the next one.
+  const resetData = useCallback(() => {
+    edits.current.clear();
+    setDirty(new Set());
+    setEntries({});
+    setHolidays(INITIAL_HOLIDAYS_BASELINE);
+    setUserSettings(DEFAULT_SETTINGS);
+    setSaveMsg(null);
+    setLoadState("loading");
+  }, []);
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -64,31 +93,32 @@ export default function HomePage() {
   }, [supabase]);
 
   useEffect(() => {
-    if (!user) return;
-    loadData(user.id);
+    resetData();
+    if (user) loadData(user.id);
+    // Keyed on the id: token refreshes must not reload over unsaved edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user?.id]);
 
   async function loadData(userId: string) {
-    // PostgREST caps a single response at 1000 rows by default: page
-    // through all entries (a multi-year history is several thousand).
-    const rows: Record<string, unknown>[] = [];
-    const PAGE = 1000;
-    for (let from = 0; ; from += PAGE) {
-      const { data, error } = await supabase
-        .from("day_entries")
-        .select("*")
-        .eq("user_id", userId)
-        .order("entry_date", { ascending: true })
-        .range(from, from + PAGE - 1);
-      if (error || !data || data.length === 0) break;
-      rows.push(...(data as Record<string, unknown>[]));
-      if (data.length < PAGE) break;
-    }
+    try {
+      // PostgREST caps a single response at 1000 rows by default: page
+      // through all entries (a multi-year history is several thousand).
+      const rows: any[] = [];
+      const PAGE = 1000;
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase
+          .from("day_entries")
+          .select("*")
+          .eq("user_id", userId)
+          .order("entry_date", { ascending: true })
+          .range(from, from + PAGE - 1);
+        if (error) throw new Error(error.message);
+        rows.push(...(data ?? []));
+        if (!data || data.length < PAGE) break;
+      }
 
-    if (rows) {
       const map: Record<string, DayEntry> = {};
-      for (const r of rows as any[]) {
+      for (const r of rows) {
         map[r.entry_date] = {
           entry_date: r.entry_date,
           working: r.working,
@@ -110,29 +140,22 @@ export default function HomePage() {
           habits: r.habits ?? {},
         };
       }
-      setEntries(map);
-    }
 
-    const { data: hols } = await supabase
-      .from("holidays_balance")
-      .select("*")
-      .eq("user_id", userId)
-      .order("year", { ascending: true });
+      const { data: hols, error: holsError } = await supabase
+        .from("holidays_balance")
+        .select("*")
+        .eq("user_id", userId)
+        .order("year", { ascending: true });
+      if (holsError) throw new Error(holsError.message);
 
-    const { data: settingsRow } = await supabase
-      .from("user_settings").select("settings").eq("user_id", userId).maybeSingle();
-    if (settingsRow?.settings) {
-      setUserSettings({ ...DEFAULT_SETTINGS, ...(settingsRow.settings as UserSettings) });
-    } else {
-      try {
-        const local = localStorage.getItem("dayflow-settings");
-        if (local) setUserSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(local) });
-      } catch { /* ignore */ }
-    }
+      const { data: settingsRow, error: settingsError } = await supabase
+        .from("user_settings").select("settings").eq("user_id", userId).maybeSingle();
+      // A missing table (schema not updated yet) falls back to this device.
+      if (settingsError && !["42P01", "PGRST205"].includes(settingsError.code)) throw new Error(settingsError.message);
 
-    if (hols && hols.length > 0) {
+      setEntries((local) => mergeLoaded(map, local, new Set(edits.current.keys())));
       setHolidays(
-        hols.map((h) => ({
+        (hols ?? []).map((h) => ({
           year: h.year,
           entitled: Number(h.entitled),
           from_prev_year: Number(h.from_prev_year),
@@ -141,6 +164,19 @@ export default function HomePage() {
           extra_comp: Number(h.extra_comp),
         }))
       );
+      let settings = settingsRow?.settings as UserSettings | undefined;
+      try {
+        localStorage.removeItem("dayflow-settings"); // old key, shared between accounts
+        if (!settings) {
+          const local = localStorage.getItem(`dayflow-settings:${userId}`);
+          if (local) settings = JSON.parse(local);
+        }
+      } catch { /* ignore */ }
+      setUserSettings({ ...DEFAULT_SETTINGS, ...settings });
+      setLoadState("ready");
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+      setLoadState("error");
     }
   }
 
@@ -166,86 +202,137 @@ export default function HomePage() {
     }
   }
 
-  async function handleLogout() {
-    await supabase.auth.signOut();
-    setEntries({});
+  async function handleForgotPassword() {
+    setAuthError(null);
+    if (!email) return setAuthError(t.enterEmail);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`,
+    });
+    setAuthError(error ? error.message : t.resetSent);
   }
+
+  async function signOutAndForget() {
+    try {
+      if (user) localStorage.removeItem(`dayflow-settings:${user.id}`);
+      localStorage.removeItem("dayflow-settings");
+    } catch { /* ignore */ }
+    await supabase.auth.signOut();
+    resetData();
+    setEmail("");
+    setPassword("");
+    setTab("stats");
+  }
+
+  async function handleLogout() {
+    if (edits.current.size > 0 && !window.confirm(t.leaveUnsaved)) return;
+    await signOutAndForget();
+  }
+
+  async function handleDeleteAccount() {
+    if (window.prompt(t.deleteConfirm) !== "DELETE") return;
+    const { error } = await supabase.rpc("delete_own_account");
+    if (error) return setSaveMsg(`Error: ${error.message}`);
+    await signOutAndForget();
+  }
+
+  useEffect(() => {
+    if (dirty.size === 0) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  // The form shows the stored balance of this year, so saving it changes nothing by itself.
+  const formSettings = useMemo(() => {
+    const balance = holidays.find((h) => h.year === new Date().getFullYear());
+    return balance
+      ? { ...userSettings, annualVacationDays: balance.entitled, carryoverDays: balance.from_prev_year }
+      : userSettings;
+  }, [userSettings, holidays]);
 
   const currentDay: DayEntry = entries[selectedDate] ?? emptyDay(selectedDate);
   const totalHours = calcHours(currentDay.slots);
-  const expectedHours = currentDay.working && currentDay.user_vac === 0 ? 8 : 0;
-  const extraHours = Math.round((totalHours - expectedHours) * 100) / 100;
+  const extraHours = Math.round(dayStats(currentDay).extra * 100) / 100;
   const diffHr =
     currentDay.hrworks_hours === null
       ? null
       : Math.round((currentDay.hrworks_hours - totalHours) * 100) / 100;
 
-  function updateCurrentDay(patch: Partial<DayEntry>) {
+  function updateEntry(date: string, patch: Partial<DayEntry>) {
+    markDirty(date);
     setEntries((prev) => ({
       ...prev,
-      [selectedDate]: { ...(prev[selectedDate] ?? emptyDay(selectedDate)), ...patch },
+      [date]: { ...(prev[date] ?? emptyDay(date)), ...patch },
     }));
   }
 
+  const updateCurrentDay = (patch: Partial<DayEntry>) => updateEntry(selectedDate, patch);
+
   async function saveDay(day: DayEntry) {
     if (!user) return;
+    const version = edits.current.get(day.entry_date);
     const { error } = await supabase
       .from("day_entries")
       .upsert({ user_id: user.id, ...day, updated_at: new Date().toISOString() }, { onConflict: "user_id,entry_date" });
     if (error) {
       setSaveMsg(`Error: ${error.message}`);
     } else {
+      markSaved(day.entry_date, version);
       setSaveMsg(t.saved);
       setTimeout(() => setSaveMsg(null), 2500);
     }
   }
 
+  async function saveAll() {
+    for (const date of Array.from(edits.current.keys())) if (entries[date]) await saveDay(entries[date]);
+  }
+
   async function saveSettings(next: UserSettings): Promise<string> {
     if (!user) return "Not signed in";
+    const year = new Date().getFullYear();
+    const balance = vacationUpdate(formSettings, next, holidays.find((h) => h.year === year), year);
     setUserSettings(next);
-    try { localStorage.setItem("dayflow-settings", JSON.stringify(next)); } catch { /* ignore */ }
+    try { localStorage.setItem(`dayflow-settings:${user.id}`, JSON.stringify(next)); } catch { /* ignore */ }
     const { error } = await supabase.from("user_settings").upsert(
       { user_id: user.id, settings: next, updated_at: new Date().toISOString() },
       { onConflict: "user_id" }
     );
-    // Sync vacation entitlement into holidays_balance for the current year.
-    const year = new Date().getFullYear();
-    const existing = holidays.find((h) => h.year === year);
-    await supabase.from("holidays_balance").upsert(
-      {
-        user_id: user.id, year,
-        entitled: next.annualVacationDays, from_prev_year: next.carryoverDays,
-        days_taken: existing?.days_taken ?? 0,
-        sick_child1: existing?.sick_child1 ?? 0, extra_comp: existing?.extra_comp ?? 0,
-      },
-      { onConflict: "user_id,year" }
-    );
+    if (balance) {
+      const { error: balanceError } = await supabase
+        .from("holidays_balance")
+        .upsert({ user_id: user.id, ...balance }, { onConflict: "user_id,year" });
+      if (balanceError) return `Error: ${balanceError.message}`;
+      setHolidays((prev) => [...prev.filter((h) => h.year !== year), balance].sort((a, b) => a.year - b.year));
+    }
     if (error) {
       return "Saved on this device only — run the user_settings SQL in Supabase to sync everywhere.";
     }
     return "Settings saved ✓";
   }
 
-  async function applySchoolClosures(childIdx: 1 | 2, dates: string[]): Promise<number> {
+  async function applySchoolClosures(childIdx: 1 | 2, closed: string[], publicDays: string[]): Promise<number> {
     if (!user) throw new Error("Not signed in");
     const field = childIdx === 1 ? "child1_school_closed" : "child2_school_closed";
-    const rows = dates.map((date) => {
-      const day = entries[date] ?? emptyDay(date);
-      return { user_id: user.id, ...day, [field]: true, updated_at: new Date().toISOString() };
-    });
-    for (let i = 0; i < rows.length; i += 250) {
-      const { error } = await supabase.from("day_entries")
-        .upsert(rows.slice(i, i + 250), { onConflict: "user_id,entry_date" });
+    const changed = [
+      ...closed.map((date) => ({ ...(entries[date] ?? emptyDay(date)), [field]: true })),
+      // Earlier imports also flagged public holidays: take those flags back.
+      ...publicDays.filter((date) => entries[date]?.[field]).map((date) => ({ ...entries[date], [field]: false })),
+    ];
+    const versions = new Map(edits.current);
+    for (let i = 0; i < changed.length; i += 250) {
+      const { error } = await supabase.from("day_entries").upsert(
+        changed.slice(i, i + 250).map((d) => ({ user_id: user.id, ...d, updated_at: new Date().toISOString() })),
+        { onConflict: "user_id,entry_date" }
+      );
       if (error) throw new Error(error.message);
     }
+    for (const d of changed) markSaved(d.entry_date, versions.get(d.entry_date));
     setEntries((prev) => {
       const next = { ...prev };
-      for (const date of dates) {
-        next[date] = { ...(next[date] ?? emptyDay(date)), [field]: true };
-      }
+      for (const d of changed) next[d.entry_date] = { ...(next[d.entry_date] ?? d), [field]: d[field] };
       return next;
     });
-    return dates.length;
+    return closed.length;
   }
 
   async function handleExcelImport(e: React.ChangeEvent<HTMLInputElement>) {
@@ -263,24 +350,44 @@ export default function HomePage() {
       header: 1,
       defval: "",
     });
-    const parsed = parseRawSheet(rows);
-    if (parsed.length === 0) {
+    const plan = buildImportPlan(rows, entries);
+    const holidaySheet = wb.Sheets["Holidays Count"];
+    const balances = holidaySheet
+      ? parseHolidaysSheet(XLSX.utils.sheet_to_json<unknown[]>(holidaySheet, { header: 1, defval: "" }))
+      : [];
+    if (plan.days.length === 0 && balances.length === 0) {
       alert("No dated rows found in the 'Raw' sheet (header row not recognized).");
       return;
     }
-    const batch = parsed.map((d) => ({ user_id: user.id, ...d }));
+    const summary = t.importConfirm
+      .replace("{added}", String(plan.added))
+      .replace("{updated}", String(plan.updated))
+      .replace("{years}", balances.map((b) => b.year).join(", ") || "—");
+    if (!window.confirm(summary)) return;
+    const versions = new Map(edits.current);
     let imported = 0;
-    for (let i = 0; i < batch.length; i += 250) {
-      const chunk = batch.slice(i, i + 250);
+    for (let i = 0; i < plan.days.length; i += 250) {
+      const chunk = plan.days.slice(i, i + 250);
       const { error } = await supabase
         .from("day_entries")
-        .upsert(chunk, { onConflict: "user_id,entry_date" });
+        .upsert(chunk.map((d) => ({ user_id: user.id, ...d })), { onConflict: "user_id,entry_date" });
       if (error) {
         setSaveMsg(`Import stopped after ${imported} rows: ${error.message}`);
         await loadData(user.id);
         return;
       }
+      for (const d of chunk) markSaved(d.entry_date, versions.get(d.entry_date));
       imported += chunk.length;
+    }
+    if (balances.length > 0) {
+      const { error } = await supabase
+        .from("holidays_balance")
+        .upsert(balances.map((b) => ({ user_id: user.id, ...b })), { onConflict: "user_id,year" });
+      if (error) {
+        setSaveMsg(`Days imported, holiday balances failed: ${error.message}`);
+        await loadData(user.id);
+        return;
+      }
     }
     await loadData(user.id);
     setSaveMsg(`Imported ${imported} rows`);
@@ -292,9 +399,7 @@ export default function HomePage() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(buildTemplateRawRows()), "Raw");
     XLSX.utils.book_append_sheet(
       wb,
-      XLSX.utils.json_to_sheet(buildHolidaysExportRows([
-        { year: new Date().getFullYear(), entitled: 30, from_prev_year: 0, days_taken: 0, sick_child1: 0, extra_comp: 0 },
-      ])),
+      XLSX.utils.aoa_to_sheet([["Year", "Entitled", "From Prev Year", "Total Entitled", "Days Taken", "Sick (Child 1)", "Extra Comp", "Remaining"]]),
       "Holidays Count"
     );
     XLSX.writeFile(wb, "dayflow_template.xlsx");
@@ -309,7 +414,7 @@ export default function HomePage() {
     );
     XLSX.utils.book_append_sheet(
       wb,
-      XLSX.utils.json_to_sheet(buildHolidaysExportRows(holidays)),
+      XLSX.utils.json_to_sheet(buildHolidaysExportRows(balances)),
       "Holidays Count"
     );
     XLSX.writeFile(wb, "time_plan_dayflow_export.xlsx");
@@ -318,14 +423,7 @@ export default function HomePage() {
   function shiftSelectedDate(days: number) {
     const d = new Date(selectedDate + "T12:00:00");
     d.setDate(d.getDate() + days);
-    setSelectedDate(d.toISOString().slice(0, 10));
-  }
-
-  function updateEntry(date: string, patch: Partial<DayEntry>) {
-    setEntries((prev) => ({
-      ...prev,
-      [date]: { ...(prev[date] ?? emptyDay(date)), ...patch },
-    }));
+    setSelectedDate(localDate(d));
   }
 
   const allEntries = Object.values(entries).sort((a, b) =>
@@ -349,16 +447,17 @@ export default function HomePage() {
   });
   const gridTotals = filteredEntries.reduce(
     (acc, d) => {
-      const hrs = calcHours(d.slots);
-      const exp = d.working && d.user_vac === 0 ? 8 : 0;
-      acc.hours += hrs;
-      acc.extra += hrs - exp;
+      const s = dayStats(d);
+      acc.hours += s.hours;
+      acc.extra += s.extra;
       acc.hrworks += d.hrworks_hours ?? 0;
       acc.uncovered += isUncovered(d) ? 1 : 0;
       return acc;
     },
     { hours: 0, extra: 0, hrworks: 0, uncovered: 0 }
   );
+
+  const balances = holidays.map((h) => ({ ...h, days_taken: daysTaken(h, allEntries) }));
 
   if (!isSupabaseConfigured) {
     return (
@@ -434,6 +533,12 @@ export default function HomePage() {
             </button>
           </form>
 
+          {authMode === "signin" && (
+            <button onClick={handleForgotPassword} className="w-full text-xs text-slate-500 hover:underline">
+              {t.forgot}
+            </button>
+          )}
+
           <button
             onClick={() => setAuthMode(authMode === "signin" ? "signup" : "signin")}
             className="w-full text-xs text-indigo-600 hover:underline"
@@ -442,6 +547,24 @@ export default function HomePage() {
           </button>
         </div>
       </Landing>
+    );
+  }
+
+  if (loadState !== "ready") {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-4 text-center text-slate-600">
+        {loadState === "loading" ? (
+          "Loading..."
+        ) : (
+          <>
+            <p role="alert" className="max-w-md">{t.loadFailed} ({loadError})</p>
+            <button onClick={() => { setLoadState("loading"); loadData(user.id); }} className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm">
+              {t.retry}
+            </button>
+            <button onClick={handleLogout} className="text-sm underline">{t.logout}</button>
+          </>
+        )}
+      </div>
     );
   }
 
@@ -516,6 +639,13 @@ export default function HomePage() {
           </div>
         )}
 
+        {dirty.size > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2 rounded-xl text-sm">
+            <span>{t.unsaved}: {Array.from(dirty).sort().join(", ")}</span>
+            <button onClick={saveAll} className="px-3 py-1 rounded-lg bg-amber-600 text-white font-medium">{t.saveAll}</button>
+          </div>
+        )}
+
         {tab === "stats" && <Stats entries={allEntries} lang={lang} />}
 
         {tab === "daily" && (
@@ -534,7 +664,7 @@ export default function HomePage() {
                   <input
                     type="date"
                     value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
+                    onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
                     className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm"
                   />
                   <button
@@ -885,17 +1015,9 @@ export default function HomePage() {
                 <tbody>
                   {filteredEntries.map((d) => {
                     const hrs = calcHours(d.slots);
-                    const exp = hrs !== 0 && d.working && d.user_vac !== 1 ? 8 * (1 - d.user_vac) : 0;
-                    const date = new Date(d.entry_date + "T12:00:00");
+                                        const date = new Date(d.entry_date + "T12:00:00");
                     const dow = date.getDay();
-                    const kw = Math.ceil(
-                      ((date.getTime() -
-                        new Date(date.getFullYear(), 0, 1).getTime()) /
-                        86400000 +
-                        new Date(date.getFullYear(), 0, 1).getDay() +
-                        1) /
-                        7
-                    );
+                    const kw = Number(isoWeekKey(d.entry_date).slice(-2));
                     return (
                       <tr
                         key={d.entry_date}
@@ -1025,7 +1147,7 @@ export default function HomePage() {
                         </td>
                         <td className="p-2 text-center">{hrs}</td>
                         <td className="p-2 text-center">
-                          {Math.round((hrs - exp) * 100) / 100}
+                          {Math.round(dayStats(d).extra * 100) / 100}
                         </td>
                       </tr>
                     );
@@ -1079,7 +1201,7 @@ export default function HomePage() {
                 </tr>
               </thead>
               <tbody>
-                {holidays.map((h) => {
+                {balances.map((h) => {
                   const rem = Math.round((h.entitled + h.from_prev_year - h.days_taken) * 10) / 10;
                   return (
                     <tr key={h.year} className="border-t">
@@ -1102,7 +1224,17 @@ export default function HomePage() {
         )}
 
         {tab === "settings" && (
-          <Settings settings={userSettings} lang={lang} onSave={saveSettings} onApplyClosures={applySchoolClosures} />
+          <div className="space-y-4">
+            <Settings settings={formSettings} lang={lang} onSave={saveSettings} onApplyClosures={applySchoolClosures} />
+            <div className="bg-white rounded-2xl border border-rose-200 p-4 max-w-3xl space-y-2">
+              <h3 className="font-semibold text-rose-700">{t.deleteAccount}</h3>
+              <p className="text-sm text-slate-500">{t.deleteHint}</p>
+              <button onClick={handleDeleteAccount} className="px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-medium">
+                {t.deleteAccount}
+              </button>
+              <p className="text-xs"><a href={`/privacy?lang=${lang}`} className="text-indigo-600 underline">{t.privacy}</a></p>
+            </div>
+          </div>
         )}
 
         {tab === "excel" && (

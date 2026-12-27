@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import type { Lang } from "@/lib/i18n";
+import { hasLegal } from "@/lib/legal";
 
 const C: Record<Lang, Record<string, string>> = {
   en: {
@@ -163,7 +164,13 @@ export default function Landing({ lang, setLang, children }: {
           <div className="bg-white text-slate-900 rounded-3xl shadow-2xl p-6">{children}</div>
         </section>
 
-        <footer className="border-t border-white/10 py-6 text-sm text-slate-400">{c.footer}</footer>
+        <footer className="border-t border-white/10 py-6 text-sm text-slate-400 flex flex-wrap gap-4 justify-between">
+          <span>{c.footer}</span>
+          <span className="flex gap-4">
+            <a href={`/privacy?lang=${lang}`} className="underline">{lang === "de" ? "Datenschutz" : "Privacy"}</a>
+            {hasLegal && <a href="/impressum" className="underline">Impressum</a>}
+          </span>
+        </footer>
       </div>
     </main>
   );

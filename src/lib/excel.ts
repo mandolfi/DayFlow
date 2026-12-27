@@ -7,6 +7,7 @@ import {
   type HolidayBalance,
 } from "./types";
 import { HABIT_KEYS } from "./i18n";
+import { dayStats } from "./stats";
 
 type Row = Record<string, unknown>;
 
@@ -101,50 +102,53 @@ const SLOT_COLUMNS: Array<[string, string]> = [
   ["slot4-start", "slot4-end"],
 ];
 
-/** Parse the Raw sheet (array-of-arrays, as from XLSX sheet_to_json header:1)
- *  into DayEntry rows. Handles the original workbook layout (title row,
- *  Excel serial dates, time fractions) and DayFlow's own export layout. */
-export function parseRawSheet(rows: unknown[][]): DayEntry[] {
-  const objects = rowsToObjects(rows);
-  const out: DayEntry[] = [];
-  for (const r of objects) {
+export type ParsedDay = Partial<DayEntry> & { entry_date: string };
+
+/** Parse the Raw sheet (array-of-arrays, as from XLSX sheet_to_json header:1).
+ *  Each row holds only the fields whose column exists in the file, so an
+ *  import can leave everything else untouched. */
+export function parseRawColumns(rows: unknown[][]): ParsedDay[] {
+  const out: ParsedDay[] = [];
+  for (const r of rowsToObjects(rows)) {
     const dateStr = toDateStr(r["date"]);
     if (!dateStr) continue;
     const cols = (r["__cols"] as unknown[] | undefined) ?? null;
-    const pick = (key: string, legacyCol: number) =>
-      cols ? cols[legacyCol] : r[key];
-    const d = emptyDay(dateStr);
-    d.working = toBool(pick("working", 8));
-    d.user_vac = toNumber(pick("user vac", 9));
-    d.partner_vac = toNumber(pick("partner vac", 10));
-    d.child1_school_closed = toBool(pick("child1 school closed", 11));
-    d.child2_hort_closed = toBool(pick("child2 hort closed", 12));
-    d.child2_school_closed = toBool(pick("child2 school closed", 13));
-    d.user_sick_child1 = toNumber(pick("user sick child1", 14));
-    d.partner_sick_child1 = toNumber(pick("partner sick child1", 15));
-    d.user_sick_child2 = toNumber(pick("user sick child2", 16));
-    d.partner_sick_child2 = toNumber(pick("partner sick child2", 17));
-    d.description = String(r["description"] ?? "");
-    d.hrworks_hours =
-      r["in hrworks"] === "" || r["in hrworks"] == null
-        ? null
-        : toNumber(r["in hrworks"]);
-    d.slots = SLOT_COLUMNS.map(([s, e]) => ({
-      start: toTimeStr(r[s]),
-      end: toTimeStr(r[e]),
-    }));
-    const happiness = toNumber(r["happiness"]);
-    d.happiness = happiness >= 1 && happiness <= 5 ? happiness : null;
-    d.gratitude = [1, 2, 3].map((i) => String(r[`gratitude ${i}`] ?? ""));
-    d.journal = String(r["journal"] ?? "");
-    const habits: Record<string, boolean> = {};
-    for (const h of HABIT_KEYS) {
-      if (toBool(r[`habit: ${normKey(h)}`])) habits[h] = true;
+    const d: ParsedDay = { entry_date: dateStr };
+    const pick = <K extends keyof DayEntry>(field: K, key: string, legacyCol: number, convert: (v: unknown) => DayEntry[K]) => {
+      const present = cols ? legacyCol < cols.length : key in r;
+      if (present) d[field] = convert(cols ? cols[legacyCol] : r[key]);
+    };
+    pick("working", "working", 8, toBool);
+    pick("user_vac", "user vac", 9, toNumber);
+    pick("partner_vac", "partner vac", 10, toNumber);
+    pick("child1_school_closed", "child1 school closed", 11, toBool);
+    pick("child2_hort_closed", "child2 hort closed", 12, toBool);
+    pick("child2_school_closed", "child2 school closed", 13, toBool);
+    pick("user_sick_child1", "user sick child1", 14, toNumber);
+    pick("partner_sick_child1", "partner sick child1", 15, toNumber);
+    pick("user_sick_child2", "user sick child2", 16, toNumber);
+    pick("partner_sick_child2", "partner sick child2", 17, toNumber);
+    if ("description" in r) d.description = String(r["description"] ?? "");
+    if ("in hrworks" in r)
+      d.hrworks_hours = r["in hrworks"] === "" || r["in hrworks"] == null ? null : toNumber(r["in hrworks"]);
+    if (SLOT_COLUMNS.some(([s, e]) => s in r || e in r))
+      d.slots = SLOT_COLUMNS.map(([s, e]) => ({ start: toTimeStr(r[s]), end: toTimeStr(r[e]) }));
+    if ("happiness" in r) {
+      const happiness = toNumber(r["happiness"]);
+      d.happiness = happiness >= 1 && happiness <= 5 ? happiness : null;
     }
-    d.habits = habits;
+    if ("gratitude 1" in r) d.gratitude = [1, 2, 3].map((i) => String(r[`gratitude ${i}`] ?? ""));
+    if ("journal" in r) d.journal = String(r["journal"] ?? "");
+    const habitCols = HABIT_KEYS.filter((h) => `habit: ${normKey(h)}` in r);
+    if (habitCols.length > 0)
+      d.habits = Object.fromEntries(habitCols.filter((h) => toBool(r[`habit: ${normKey(h)}`])).map((h) => [h, true]));
     out.push(d);
   }
   return out;
+}
+
+export function parseRawSheet(rows: unknown[][]): DayEntry[] {
+  return parseRawColumns(rows).map((d) => ({ ...emptyDay(d.entry_date), ...d }));
 }
 
 export function buildRawExportRows(entries: DayEntry[]): Row[] {
@@ -152,7 +156,6 @@ export function buildRawExportRows(entries: DayEntry[]): Row[] {
     .sort((a, b) => a.entry_date.localeCompare(b.entry_date))
     .map((d) => {
       const hrs = calcHours(d.slots);
-      const exp = d.working && d.user_vac === 0 ? 8 : 0;
       const row: Row = {
         Date: d.entry_date,
         Working: d.working ? 1 : 0,
@@ -177,7 +180,7 @@ export function buildRawExportRows(entries: DayEntry[]): Row[] {
         Description: d.description,
         "in time": formatHHMM(hrs),
         "in numbers": hrs,
-        extra: Math.round((hrs - exp) * 100) / 100,
+        extra: Math.round(dayStats(d).extra * 100) / 100,
         "In HRWorks": d.hrworks_hours ?? "",
         Diff:
           d.hrworks_hours === null

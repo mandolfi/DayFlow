@@ -76,3 +76,11 @@ drop policy if exists "Users manage own settings" on public.user_settings;
 create policy "Users manage own settings" on public.user_settings
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 grant select, insert, update, delete on public.user_settings to authenticated;
+
+-- Lets a signed-in user delete their own account. The three tables above
+-- reference auth.users with "on delete cascade", so their data goes too.
+create or replace function public.delete_own_account()
+returns void language sql security definer set search_path = ''
+as $$ delete from auth.users where id = auth.uid(); $$;
+revoke all on function public.delete_own_account() from public, anon;
+grant execute on function public.delete_own_account() to authenticated;

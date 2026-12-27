@@ -41,7 +41,22 @@ del workbook legacy legge le colonne familiari per posizione.
 - Tabella saldi ferie in sola lettura.
 - Caricamento di tutte le `day_entries` in una query; una paginazione per
   anno sarebbe più pulita con storici lunghi.
-- Nessun test automatizzato nel repo; la verifica Excel sopra è stata fatta
-  con uno script usa-e-getta sul workbook reale.
+- Test automatici solo sulla logica (`npm test`); nessun test end-to-end nel repo.
 - `xlsx` (SheetJS) 0.18.5 da npm ha vulnerabilità note senza fix su npm:
   valutare il pacchetto ufficiale SheetJS o un parser alternativo.
+
+## Correzioni dall'audit del 27/12/2026
+
+- Se il caricamento fallisce, non si può modificare né salvare nulla.
+- Modifiche non salvate segnalate, con "Salva tutto" e avviso all'uscita.
+- Import Excel: chiede conferma, aggiorna solo le colonne presenti, salta gli
+  esempi del template, reimporta il foglio `Holidays Count`.
+- Una sola regola per gli straordinari (quella del PRD).
+- Ferie prese calcolate dai giorni registrati; il valore salvato resta solo per
+  gli anni senza giorni.
+- Salvare le impostazioni non sovrascrive più i saldi ferie.
+- Vacanze scolastiche: i festivi non richiedono copertura.
+- Logout pulisce i dati; recupero password; cancellazione account; privacy e
+  Impressum (dati dell'operatore da variabili d'ambiente).
+- Numeri di settimana ISO, data locale, redirect dopo il login limitato al sito.
+- Lasciate di proposito: colonne HRWorks/Diff non mostrate nella Grid.

@@ -46,7 +46,7 @@ export interface SchoolHoliday {
  */
 export async function fetchSchoolCalendar(
   country: "DE" | "IT", region: string, fromYear: number, toYear: number, lang: string
-): Promise<{ items: SchoolHoliday[]; kind: "school" | "public" }> {
+): Promise<{ items: SchoolHoliday[]; kind: "school" | "public"; publicHolidays: SchoolHoliday[] }> {
   const base = {
     countryIsoCode: country,
     validFrom: `${fromYear}-01-01`,
@@ -60,17 +60,22 @@ export async function fetchSchoolCalendar(
       name: Array.isArray(h.name) && h.name[0] ? String((h.name[0] as Record<string, unknown>).text ?? "") : "",
     })).sort((a, b) => a.startDate.localeCompare(b.startDate));
 
+  const get = async (path: string, params: URLSearchParams) => {
+    const res = await fetch(`https://openholidaysapi.org/${path}?${params}`);
+    if (!res.ok) throw new Error(`OpenHolidays API ${res.status}`);
+    return (await res.json()) as Record<string, unknown>[];
+  };
   const params = new URLSearchParams(base);
   if (region) params.set("subdivisionCode", region);
-  const res = await fetch(`https://openholidaysapi.org/SchoolHolidays?${params}`);
-  if (!res.ok) throw new Error(`OpenHolidays API ${res.status}`);
-  const school = parse(await res.json());
-  if (school.length > 0) return { items: school, kind: "school" };
-
-  const pub = await fetch(`https://openholidaysapi.org/PublicHolidays?${new URLSearchParams(base)}`);
-  if (!pub.ok) throw new Error(`OpenHolidays API ${pub.status}`);
-  const pubData = (await pub.json()) as Record<string, unknown>[];
-  return { items: parse(pubData.filter((h) => h.nationwide !== false)), kind: "public" };
+  const [school, pub] = await Promise.all([
+    get("SchoolHolidays", params).then(parse),
+    get("PublicHolidays", new URLSearchParams(base)),
+  ]);
+  const publicHolidays = parse(pub.filter((h) =>
+    h.nationwide !== false ||
+    (Array.isArray(h.subdivisions) && h.subdivisions.some((s) => (s as { code?: string }).code === region))));
+  if (school.length > 0) return { items: school, kind: "school", publicHolidays };
+  return { items: publicHolidays, kind: "public", publicHolidays };
 }
 
 export interface Subdivision { code: string; name: string }

@@ -3,16 +3,17 @@
 import { useEffect, useState } from "react";
 import type { Lang } from "@/lib/i18n";
 import {
-  ageFromBirthDate, fetchSchoolCalendar, fetchSubdivisions, schoolClosureDates,
+  ageFromBirthDate, fetchSchoolCalendar, fetchSubdivisions,
   type ChildSettings, type SchoolHoliday, type Subdivision, type UserSettings,
 } from "@/lib/settings";
+import { splitHolidayDates } from "@/lib/logic";
 
 const L: Record<Lang, Record<string, string>> = {
   en: { title: "Settings", family: "Family", partner: "Partner name", child: "Child", name: "Name",
     birth: "Date of birth", age: "years old", schoolYear: "School / year attending", schoolYearPh: "e.g. Year 5, Gymnasium",
     country: "School country", region: "Region / state", calendar: "School calendar",
     importCal: "Import school holidays", importing: "Loading…", apply: "Apply closures to my days",
-    applied: "school-closure days marked", preview: "periods found", publicNote: "Italy: regional school breaks are not in the open API yet, so national public holidays are imported (schools closed). Add regional breaks manually in the Grid.",
+    applied: "school-closure days marked", preview: "periods found", publicNote: "Italy: regional school breaks are not in the open API yet. Public holidays need no cover, so nothing is marked automatically: add the school breaks by hand in the Grid. Applying removes marks an earlier import put on public holidays.",
     vacation: "Vacation entitlement", annual: "Vacation days per year", carry: "Carried over from last year",
     save: "Save settings", saved: "Settings saved", germany: "Germany", italy: "Italy",
     calHint: "Imports the current and next year and marks school-closed days (Mon–Fri) for this child. Your other data on those days is kept." },
@@ -20,7 +21,7 @@ const L: Record<Lang, Record<string, string>> = {
     birth: "Data di nascita", age: "anni", schoolYear: "Scuola / anno che frequenta", schoolYearPh: "es. 5ª classe, Gymnasium",
     country: "Paese della scuola", region: "Regione / Land", calendar: "Calendario scolastico",
     importCal: "Importa vacanze scolastiche", importing: "Caricamento…", apply: "Applica chiusure ai miei giorni",
-    applied: "giorni di chiusura scuola segnati", preview: "periodi trovati", publicNote: "Italia: le vacanze scolastiche regionali non sono ancora nell'API aperta, quindi vengono importate le festività nazionali (scuole chiuse). Le pause regionali vanno aggiunte a mano nella Griglia.",
+    applied: "giorni di chiusura scuola segnati", preview: "periodi trovati", publicNote: "Italia: le vacanze scolastiche regionali non sono ancora nell'API aperta. Nei festivi non serve copertura, quindi non viene segnato nulla in automatico: aggiungi le chiusure a mano nella Griglia. Applicando, spariscono i segni messi sui festivi da un import precedente.",
     vacation: "Ferie a disposizione", annual: "Giorni di ferie all'anno", carry: "Riportati dall'anno scorso",
     save: "Salva impostazioni", saved: "Impostazioni salvate", germany: "Germania", italy: "Italia",
     calHint: "Importa anno corrente e prossimo e segna i giorni di scuola chiusa (lun–ven) per questo figlio. Gli altri dati di quei giorni restano." },
@@ -28,7 +29,7 @@ const L: Record<Lang, Record<string, string>> = {
     birth: "Geburtsdatum", age: "Jahre alt", schoolYear: "Schule / Jahrgang", schoolYearPh: "z. B. 5. Klasse, Gymnasium",
     country: "Land der Schule", region: "Region / Bundesland", calendar: "Schulkalender",
     importCal: "Schulferien importieren", importing: "Laden…", apply: "Schließungen auf meine Tage anwenden",
-    applied: "Schulschließungstage markiert", preview: "Zeiträume gefunden", publicNote: "Italien: Regionale Schulferien sind noch nicht in der offenen API, daher werden nationale Feiertage importiert (Schulen geschlossen). Regionale Pausen bitte manuell in der Tabelle ergänzen.",
+    applied: "Schulschließungstage markiert", preview: "Zeiträume gefunden", publicNote: "Italien: Regionale Schulferien sind noch nicht in der offenen API. An Feiertagen ist keine Betreuung nötig, daher wird nichts automatisch markiert: Ferien bitte manuell in der Tabelle ergänzen. Beim Anwenden werden frühere Markierungen auf Feiertagen entfernt.",
     vacation: "Urlaubsanspruch", annual: "Urlaubstage pro Jahr", carry: "Übertrag aus dem Vorjahr",
     save: "Einstellungen speichern", saved: "Einstellungen gespeichert", germany: "Deutschland", italy: "Italien",
     calHint: "Importiert laufendes und nächstes Jahr und markiert schulfreie Tage (Mo–Fr) für dieses Kind. Andere Daten dieser Tage bleiben erhalten." },
@@ -37,12 +38,13 @@ const L: Record<Lang, Record<string, string>> = {
 function ChildCard({ idx, child, lang, onChange, onApply }: {
   idx: 1 | 2; child: ChildSettings; lang: Lang;
   onChange: (c: ChildSettings) => void;
-  onApply: (idx: 1 | 2, dates: string[]) => Promise<number>;
+  onApply: (idx: 1 | 2, closed: string[], publicDays: string[]) => Promise<number>;
 }) {
   const t = L[lang];
   const [regions, setRegions] = useState<Subdivision[]>([]);
   const [periods, setPeriods] = useState<SchoolHoliday[] | null>(null);
   const [kind, setKind] = useState<"school" | "public" | null>(null);
+  const [publicHolidays, setPublicHolidays] = useState<SchoolHoliday[]>([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const age = ageFromBirthDate(child.birthDate);
@@ -55,8 +57,8 @@ function ChildCard({ idx, child, lang, onChange, onApply }: {
     setBusy(true); setMsg(null);
     try {
       const year = new Date().getFullYear();
-      const { items, kind } = await fetchSchoolCalendar(child.country, child.region, year, year + 1, lang);
-      setPeriods(items); setKind(kind);
+      const { items, kind, publicHolidays } = await fetchSchoolCalendar(child.country, child.region, year, year + 1, lang);
+      setPeriods(items); setKind(kind); setPublicHolidays(publicHolidays);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Error");
     } finally { setBusy(false); }
@@ -66,7 +68,8 @@ function ChildCard({ idx, child, lang, onChange, onApply }: {
     if (!periods) return;
     setBusy(true);
     try {
-      const n = await onApply(idx, schoolClosureDates(periods));
+      const { closed, publicDays } = splitHolidayDates(kind === "school" ? periods : [], publicHolidays);
+      const n = await onApply(idx, closed, publicDays);
       setMsg(`${n} ${t.applied} ✓`);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Error");
@@ -127,7 +130,7 @@ function ChildCard({ idx, child, lang, onChange, onApply }: {
 export default function Settings({ settings, lang, onSave, onApplyClosures }: {
   settings: UserSettings; lang: Lang;
   onSave: (s: UserSettings) => Promise<string>;
-  onApplyClosures: (idx: 1 | 2, dates: string[]) => Promise<number>;
+  onApplyClosures: (idx: 1 | 2, closed: string[], publicDays: string[]) => Promise<number>;
 }) {
   const t = L[lang];
   const [draft, setDraft] = useState<UserSettings>(settings);

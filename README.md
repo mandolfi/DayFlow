@@ -36,3 +36,20 @@ npm run dev
 2. Import the repository in [Vercel](https://vercel.com).
 3. Add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in Vercel Environment Variables.
 4. Click **Deploy**.
+
+## Upgrading an existing installation
+
+Run `supabase/schema.sql` again in the SQL Editor (it is safe to repeat): it adds the
+`delete_own_account` function behind **Settings → Delete account**.
+
+To show the operator on `/privacy` and to publish `/impressum`, set
+`NEXT_PUBLIC_LEGAL_NAME`, `NEXT_PUBLIC_LEGAL_ADDRESS` and `NEXT_PUBLIC_LEGAL_EMAIL`
+in Vercel and redeploy. Have the privacy text checked before inviting users.
+
+## Checks
+
+```bash
+npm test
+npm run lint
+npm run build
+```
